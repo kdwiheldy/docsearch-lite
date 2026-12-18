@@ -1,0 +1,16 @@
+# Rust build artifacts
+/target
+
+# Local environment & secrets
+.env
+
+# Local SQLite database files
+*.db
+*.db-shm
+*.db-wal
+
+# Keep assignment brief private (never commit PDFs)
+*.pdf
+
+# OS files
+.DS_Store
