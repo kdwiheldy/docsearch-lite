@@ -8,6 +8,8 @@ pub struct Config {
     pub host: String,
     pub port: u16,
     pub database_path: PathBuf,
+    /// Only files under this folder can be ingested (protects the rest of the server's disk).
+    pub ingest_root: PathBuf,
     pub max_file_size_bytes: usize,
     pub chunk_size: usize,
     pub chunk_overlap: usize,
@@ -33,6 +35,7 @@ impl Default for Config {
             host: "127.0.0.1".to_string(),
             port: 8080,
             database_path: PathBuf::from("./docsearch.db"),
+            ingest_root: PathBuf::from("./sample_docs"),
             max_file_size_bytes: 1_048_576, // 1 MiB
             chunk_size: 500,
             chunk_overlap: 100,
@@ -65,6 +68,10 @@ impl Config {
             .filter(|v| !v.trim().is_empty())
             .map(PathBuf::from)
             .unwrap_or(defaults.database_path);
+        let ingest_root = lookup("INGEST_ROOT")
+            .filter(|v| !v.trim().is_empty())
+            .map(PathBuf::from)
+            .unwrap_or(defaults.ingest_root);
         let max_file_size_bytes =
             parse_or_default(&lookup, "MAX_FILE_SIZE_BYTES", defaults.max_file_size_bytes)?;
         let chunk_size = parse_or_default(&lookup, "CHUNK_SIZE", defaults.chunk_size)?;
@@ -76,6 +83,7 @@ impl Config {
             host,
             port,
             database_path,
+            ingest_root,
             max_file_size_bytes,
             chunk_size,
             chunk_overlap,

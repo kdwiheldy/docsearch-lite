@@ -18,6 +18,7 @@ Configuration is read from environment variables (with optional `.env` loading v
 | `HOST` | `127.0.0.1` | Bind host address |
 | `PORT` | `8080` | HTTP server port |
 | `DATABASE_PATH` | `./docsearch.db` | Local SQLite database file path |
+| `INGEST_ROOT` | `./sample_docs` | The only folder `POST /ingest` may read from; request paths are resolved relative to it |
 | `MAX_FILE_SIZE_BYTES` | `1048576` | Maximum allowed file size per document (1 MiB) |
 | `CHUNK_SIZE` | `500` | Target chunk length in Unicode characters |
 | `CHUNK_OVERLAP` | `100` | Overlap between consecutive chunks in Unicode characters (20% of default chunk size) |
@@ -55,19 +56,92 @@ Returns service health and current index counts (`200 OK`):
 
 ### `POST /ingest`
 
-<!-- TODO (Slice 5): Document request format, example response with ingested document & chunk counts, and validation rules. -->
+Ingests one `.txt`/`.md` file, or every `.txt`/`.md` file directly inside a folder (not recursive). The `path` is resolved relative to `INGEST_ROOT`.
+
+```bash
+curl -X POST localhost:8080/ingest -H 'Content-Type: application/json' -d '{"path": "."}'
+```
+
+```json
+{
+  "documents_indexed": 2,
+  "chunks_indexed": 2,
+  "skipped": [
+    { "file": "binary.txt", "reason": "file is not valid UTF-8 text" },
+    { "file": "too_large.txt", "reason": "file is larger than the 1048576-byte limit" }
+  ]
+}
+```
+
+- **Folder request:** good files are ingested and bad ones (too large, not UTF-8, empty, unreadable) are listed in `skipped`, so one broken file does not block the rest. Other extensions are ignored.
+- **Single-file request:** a bad file fails the whole request with `413` (too large) or `422` (unusable).
+- **Re-ingesting the same path replaces** the earlier version, and the document gets a new `id`.
 
 ### `GET /search?q=...&k=5`
 
-<!-- TODO (Slice 5): Document query params, example ranked hits with document_id, file_name, snippet, score, start_offset, end_offset. -->
+| Parameter | Required | Rules |
+| --- | --- | --- |
+| `q` | yes | Not blank, at most 1,000 characters, and must contain at least one letter or digit |
+| `k` | no | `1..=MAX_TOP_K`, defaults to `DEFAULT_TOP_K` |
+
+```bash
+curl 'localhost:8080/search?q=cuti%20tahunan&k=3'
+```
+
+```json
+{
+  "query": "cuti tahunan",
+  "k": 3,
+  "results": [
+    {
+      "chunk_id": 1,
+      "document_id": 1,
+      "file_name": "leave_policy.txt",
+      "snippet": "Kebijakan Cuti Karyawan\n\nSetiap karyawan tetap berhak atas cuti tahunan ...",
+      "score": 1.9698,
+      "start_offset": 0,
+      "end_offset": 163
+    }
+  ]
+}
+```
+
+`start_offset`/`end_offset` are 0-based Unicode character positions in the source document (`[start, end)`), so `content.chars().skip(start).take(end - start)` reproduces `snippet` exactly. Results are sorted by score (highest first), with ties broken by `chunk_id`. A valid query with no matches returns `200` with an empty `results` list.
 
 ### `GET /documents/{id}`
 
-<!-- TODO (Slice 5): Document full document response and 404 handling for unknown IDs. -->
+Returns a document's metadata and full original text, or `404` for an unknown id.
+
+```json
+{
+  "id": 1,
+  "file_name": "leave_policy.txt",
+  "source_path": "leave_policy.txt",
+  "content": "Kebijakan Cuti Karyawan\n\n...",
+  "char_count": 163,
+  "byte_size": 163,
+  "ingested_at": 1766448000
+}
+```
+
+`source_path` is relative to `INGEST_ROOT`, so responses never reveal the server's directory layout.
 
 ### Error Handling
 
-<!-- TODO (Slice 5): Document consistent JSON error schema and status codes (400, 404, 413, 422, 500). -->
+Every error uses the same JSON shape, including malformed JSON bodies, non-numeric `k` and non-numeric document ids:
+
+```json
+{ "error": "not_found", "message": "document 999 not found" }
+```
+
+| Status | `error` | When |
+| --- | --- | --- |
+| `400` | `bad_request` | Blank/missing/punctuation-only `q`, `k` out of range or not a number, blank `path`, invalid JSON, non-numeric document id |
+| `403` | `forbidden` | Ingest `path` resolves outside `INGEST_ROOT` (e.g. `../`, `/etc`, or a symlink pointing out) |
+| `404` | `not_found` | Unknown document id, or ingest `path` does not exist |
+| `413` | `payload_too_large` | Single ingested file larger than `MAX_FILE_SIZE_BYTES` |
+| `422` | `unprocessable_entity` | Single file that is not UTF-8, empty, or not `.txt`/`.md`; folder with no `.txt`/`.md` files |
+| `500` | `internal_error` | Unexpected server failure (details are logged, never returned) |
 
 ## Architecture & Design Decisions
 
@@ -80,8 +154,12 @@ The crate exposes a library (`src/lib.rs`) alongside a thin binary entrypoint (`
 - `src/core/` — Pure, zero-IO domain logic:
   - `src/core/tokenizer.rs` — Bilingual EN/ID tokenization.
   - `src/core/chunker.rs` — Boundary-aware chunking with Unicode character offsets.
-  - `src/core/index.rs` — *(Planned in Slice 3)* In-memory Okapi BM25 ranking engine.
+  - `src/core/scoring.rs` — Pure Okapi BM25 formulas (`lucene_idf`, `bm25_term_score`).
+  - `src/core/index.rs` — In-memory inverted index and ranked top-`k` search.
 - `src/storage.rs` — Embedded SQLite repository (`rusqlite` with `bundled`): schema creation, transactional document + chunk writes, and chunk loading for index rebuilds.
+- `src/ingest.rs` — Folder/file ingestion: path containment checks, bounded UTF-8 file reads, chunking, saving, and index rebuild.
+- `src/error.rs` — `ApiError`, the single place that maps errors to HTTP status codes and the JSON error shape.
+- `tests/api_e2e.rs` — End-to-end tests over HTTP with real files and SQLite: happy path, every error case, and restart persistence.
 - `src/state.rs` — Shared application state passed to Actix handlers (kept outside `src/api.rs` so HTTP transport stays thin): `Mutex<Storage>` (a SQLite connection is not `Sync`) and `RwLock<Bm25Index>` (many concurrent searches, rare ingests).
 - `src/api.rs` — Thin `actix-web` HTTP handlers and route wiring (`configure_routes`).
 
@@ -89,7 +167,21 @@ The crate exposes a library (`src/lib.rs`) alongside a thin binary entrypoint (`
 
 #### How BM25 Works
 
-<!-- TODO (Slice 3): Add final implementation notes after building src/core/index.rs (k1, b, Lucene-style smoothed IDF ln(1 + (N - df + 0.5)/(df + 0.5)), inverted index structure). -->
+Each chunk's score is the sum, over the distinct query terms it contains, of:
+
+```
+idf(t) * tf * (k1 + 1) / (tf + k1 * (1 - b + b * len / avg_len))
+idf(t) = ln(1 + (N - df + 0.5) / (df + 0.5))        (Lucene-style smoothing)
+```
+
+- `tf`: how often the term appears in the chunk. `df`: how many chunks contain it. `N`: number of chunks. `len` / `avg_len`: token count of this chunk and of the average chunk.
+- **IDF** rewards rare terms: a term in 1 of 3 chunks weighs about twice as much as one in 2 of 3.
+- **`k1 = 1.2`** caps term frequency: repeats add less and less, and the multiplier can never exceed `k1 + 1`.
+- **`b = 0.75`** normalizes for length: at equal `tf`, a chunk half the average length scores about 1.26×, and one twice the average about 0.71×.
+
+**Implementation (`src/core/`):** `scoring.rs` holds the pure formulas. `index.rs` keeps an inverted index (`term → [(chunk, tf)]`), so a search only visits chunks that contain at least one query term; the length of a term's posting list is its `df`. Query terms are deduplicated (`cuti cuti` scores like `cuti`), and ties are broken by `chunk_id` because `HashMap` iteration order is random, which would otherwise make result order change between runs.
+
+**Worked example:** chunks `"Cuti tahunan karyawan adalah 12 hari."`, `"Cuti sakit wajib disertai surat dokter."`, `"Laptop kantor wajib dikembalikan."` and the query `cuti tahunan`: chunk 1 scores 0.447 (`cuti`) + 0.933 (`tahunan`) = **1.380**, chunk 2 scores **0.447** (`cuti` only), and chunk 3 is never visited.
 
 #### BM25 vs TF-IDF
 
@@ -132,7 +224,9 @@ The crate exposes a library (`src/lib.rs`) alongside a thin binary entrypoint (`
 - Input documents are UTF-8 plain text files (e.g., `.txt`, `.md`).
 - Character offsets (`start_offset`, `end_offset`) are 0-based Unicode scalar (`char`) indices, inclusive at start and exclusive at end (`[start, end)`), matching `source.chars().skip(start).take(end - start)`.
 - Files exceeding `MAX_FILE_SIZE_BYTES` (default 1 MiB) or unreadable/non-UTF-8 files are rejected with clear error responses.
-- *(Add ingestion duplicate-handling assumptions in Slice 5.)*
+- Ingestion takes a folder path on the server (one of the two options in the brief) rather than file uploads, limited to `INGEST_ROOT` so callers cannot read arbitrary server files.
+- Folder ingestion is non-recursive and only picks up `.txt` and `.md` files.
+- Documents are identified by their path relative to `INGEST_ROOT`: re-ingesting the same path replaces the old version (new `id`, old id returns `404`).
 
 ## Known Limitations
 
@@ -140,6 +234,10 @@ The crate exposes a library (`src/lib.rs`) alongside a thin binary entrypoint (`
 - **Lexical matching only:** No semantic embeddings, synonym expansion, typo tolerance, or Indonesian/English morphological stemming.
 - **Naive sentence punctuation detection:** Common abbreviations ending in `.` (e.g., `Dr.`, `No.`, `a.m.`) can trigger early sentence breaks inside `find_best_break`, though word boundaries and exact offsets remain intact.
 - **Plain text only:** No PDF or DOCX extraction in this Lite scope.
+- **Tokenization edge cases:** splitting on every non-alphanumeric character means contractions and prefixed terms split into fragments (`don't` → `don`, `t`; `e-KTP` → `e`, `ktp`), so a query written in a different form (`ektp`) will not match. This was kept deliberately because the same rule makes Indonesian reduplication (`undang-undang`) searchable by its base word. There is also no accent folding (`café` ≠ `cafe`).
+- **Full index rebuild per ingest:** after each `POST /ingest` the BM25 index is rebuilt from SQLite. This is simple and always consistent (including when files are replaced), but costs time proportional to the whole corpus; searches keep using the old index until the new one is swapped in.
+- **Blocking SQLite calls in handlers:** `/ingest` runs on actix's blocking thread pool, but `/documents/{id}` and `/health` take the SQLite `Mutex` directly on the async worker. Fine for small documents; a connection pool would be the next step under load.
+- **Per-document transactions:** a database failure halfway through a folder ingest keeps the documents already written (each document itself is all-or-nothing).
 - **Single-node SQLite concurrency:** Not designed for high-concurrency multi-writer workloads.
 
 ## What I Would Do Next
