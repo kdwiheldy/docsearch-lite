@@ -1,0 +1,9 @@
+Universal Industrial Control System (UICS) is a modular system that connects to already existing Modbus TCP and RS-485/RTU PLCs, meters, drives, and sensors without any cloud dependency (100% offline). It has three different parts: the controller, the logger, and the processor. 
+
+The controller for a full access to a machine, it has the ability to read and write to Modbus devices, and it also allows the user to define their own automation loop using a flowchart-like interface, making it easy for the user to define how they want their machine to work. The controller can be integrated with the processor.
+
+The logger is dedicated for taking records of registered devices, it only has a capability to read from Modbus devices (read-only) without any capability to write. The user have the capability to adjust the recording interval up to 10ms (if the Modbus devices allows them), configure an automatic/scheduled export as `.xlsx` file, and it also has the capability to be integrated with the processor.
+
+The processor is an optional module that can be integrated with both the controller and logger, it allows the usage of visual data by leveraging computer vision in its process. This enables the user to do a task such as object detection and counting. It also has the capability to draw a ROI (Region Of Interest) which makes the inference to only happen on the drawn region.
+
+Combining the controller with the processor allows the user to create an automation that a conventional sensors couldn't do, such as running a visual check on a conveyor line, once a defect is detected, the defected object can be separated from the normal ones automatically. Meanwhile, combining the logger with the processor, allows the system to record or count something based on visual data, the example of it would be to count automatically how many goods have been produced in a day by placing a camera on the very end of the production line.
