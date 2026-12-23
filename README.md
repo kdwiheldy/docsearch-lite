@@ -6,8 +6,8 @@ DocSearch Lite is a fully offline HTTP document ingestion and search service bui
 
 ### Prerequisites
 
-- Rust & Cargo (tested with `rustc 1.90.0` / `cargo 1.90.0`)
-- *(Optional: Docker, if added in Slice 6)*
+- **Docker** with Docker Compose (tested with Docker 28.3), **or**
+- **Rust & Cargo** 1.89 or newer (tested with `rustc 1.100.1`). SQLite is compiled in, so no database needs to be installed.
 
 ### Configuration
 
@@ -29,16 +29,29 @@ Configuration is read from environment variables (with optional `.env` loading v
 ### Run the Service
 
 ```bash
-cargo run
+docker compose up --build
 ```
 
-*(Note: Once Slice 6 is complete, confirm whether the final documented command is `cargo run`, `make run`, or `docker compose up`.)*
+The service listens on `http://localhost:8080`. Then ingest the bundled sample documents and search:
+
+```bash
+curl -X POST localhost:8080/ingest -H 'Content-Type: application/json' -d '{"path": "."}'
+curl 'localhost:8080/search?q=cuti%20tahunan'
+```
+
+- `./sample_docs` is mounted read-only as the ingest root, so documents can be added or edited without rebuilding the image.
+- The SQLite database lives in the `docsearch-data` volume, so ingested documents survive `docker compose down` / `up`. Use `docker compose down -v` to start from an empty index.
+- The image is a two-stage build: compiled in `rust:1.100-slim-trixie`, run from `debian:trixie-slim` as a non-root user (about 111 MB).
+
+**Without Docker:** `cargo run` starts the same service using the defaults above (database at `./docsearch.db`, ingest root `./sample_docs`).
 
 ### Run the Tests
 
 ```bash
 cargo test
 ```
+
+This runs the unit tests (tokenizer, chunker, BM25 scoring and ranking, config, storage) and the end-to-end API tests in `tests/api_e2e.rs`. No running server or Docker is needed.
 
 ## API Reference
 

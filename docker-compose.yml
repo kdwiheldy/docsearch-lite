@@ -1,0 +1,13 @@
+services:
+  docsearch:
+    build: .
+    ports:
+      - "8080:8080"
+    volumes:
+      # Documents to ingest, mounted read-only: edit them without rebuilding the image.
+      - ./sample_docs:/app/sample_docs:ro
+      # SQLite database in a named volume, so the index survives container restarts.
+      - docsearch-data:/data
+
+volumes:
+  docsearch-data:
